@@ -25,13 +25,17 @@
           class="hidden-file-input"
           @change="onFileSelect"
         />
-        <Button v-if="hasNativeCamera" icon="pi pi-camera" :loading="cameraBusy" text rounded severity="secondary" v-tooltip.bottom="'Foto aufnehmen'" aria-label="Foto aufnehmen" @click="takePhoto" />
-        <div class="emoji-container">
-          <Button icon="pi pi-face-smile" text rounded severity="secondary" v-tooltip.bottom="'Emoji'" aria-label="Emoji" @click="toggleEmojiPicker" />
-          <div v-if="showEmojiPicker" class="emoji-popover" ref="emojiPopoverRef">
-            <EmojiPicker @select="insertEmoji" />
-          </div>
-        </div>
+        <Button v-if="showCamera" icon="pi pi-camera" :loading="cameraBusy" text rounded severity="secondary" v-tooltip.bottom="'Foto aufnehmen'" aria-label="Foto aufnehmen" @click="takePhoto" />
+        <!-- Camera fallback: capture opens the camera app directly (mobile
+             browsers, and the Android app via Capacitor's file chooser) -->
+        <input
+          ref="cameraInputRef"
+          type="file"
+          accept="image/*"
+          capture="environment"
+          class="hidden-file-input"
+          @change="onFileSelect"
+        />
       </div>
       <textarea
         ref="textareaRef"
@@ -54,24 +58,27 @@
 </template>
 
 <script setup>
-import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick } from 'vue'
 import Button from 'primevue/button'
-import EmojiPicker from './EmojiPicker.vue'
 
 const emit = defineEmits(['send', 'upload'])
 const text = ref('')
-const showEmojiPicker = ref(false)
 const selectedFile = ref(null)
 const filePreview = ref(null)
 const isDragOver = ref(false)
 const sending = ref(false)
 const textareaRef = ref(null)
 const fileInputRef = ref(null)
-const emojiPopoverRef = ref(null)
+const cameraInputRef = ref(null)
 
-// Native camera bridge (Android app only, see mobile/android's
-// MainActivity.java - injected as window.api on the trusted Hub host).
-const hasNativeCamera = typeof window.api?.takePhoto === 'function'
+// Camera button on phones/tablets and in the Android app. window.api (native
+// camera bridge, mobile/android MainActivity.java) is injected only after
+// page load and only on the Hub host - so it is checked at click time, the
+// file input with capture is the fallback (subdomains, mobile browsers).
+const showCamera = typeof window !== 'undefined' && (
+  typeof window.AndroidNative !== 'undefined'
+  || !!window.matchMedia?.('(pointer: coarse)').matches
+)
 const cameraBusy = ref(false)
 
 // Decodes a data: URL into a File without fetch() - the CSP connect-src
@@ -88,6 +95,10 @@ function dataUrlToFile(dataUrl, filename) {
 
 async function takePhoto() {
   if (cameraBusy.value) return
+  if (typeof window.api?.takePhoto !== 'function') {
+    cameraInputRef.value?.click()
+    return
+  }
   cameraBusy.value = true
   try {
     const dataUrl = await window.api.takePhoto()
@@ -135,26 +146,6 @@ function autoResize() {
   el.style.height = Math.min(el.scrollHeight, 150) + 'px'
 }
 
-function toggleEmojiPicker() {
-  showEmojiPicker.value = !showEmojiPicker.value
-}
-
-function insertEmoji(emoji) {
-  const el = textareaRef.value
-  if (el) {
-    const start = el.selectionStart
-    const end = el.selectionEnd
-    text.value = text.value.slice(0, start) + emoji + text.value.slice(end)
-    nextTick(() => {
-      el.selectionStart = el.selectionEnd = start + emoji.length
-      el.focus()
-    })
-  } else {
-    text.value += emoji
-  }
-  showEmojiPicker.value = false
-}
-
 function triggerFileInput() {
   fileInputRef.value?.click()
 }
@@ -194,16 +185,6 @@ function onDrop(e) {
   const file = e.dataTransfer?.files?.[0]
   if (file) setFile(file)
 }
-
-function onClickOutside(e) {
-  if (showEmojiPicker.value && emojiPopoverRef.value && !emojiPopoverRef.value.contains(e.target)) {
-    const btn = e.target.closest('.emoji-container')
-    if (!btn) showEmojiPicker.value = false
-  }
-}
-
-onMounted(() => document.addEventListener('click', onClickOutside))
-onUnmounted(() => document.removeEventListener('click', onClickOutside))
 </script>
 
 <style scoped>
@@ -276,18 +257,6 @@ onUnmounted(() => document.removeEventListener('click', onClickOutside))
 }
 
 
-
-.emoji-container {
-  position: relative;
-}
-
-.emoji-popover {
-  position: absolute;
-  bottom: 100%;
-  left: 0;
-  margin-bottom: 0.5rem;
-  z-index: 1000;
-}
 
 .compose-textarea {
   flex: 1;

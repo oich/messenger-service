@@ -59,15 +59,26 @@
       </div>
     </div>
 
-    <!-- Image lightbox -->
-    <div v-if="lightboxUrl" class="lightbox" @click="lightboxUrl = null">
-      <img :src="lightboxUrl" class="lightbox-img" />
-    </div>
+    <!-- Image lightbox: closes via X, tap on the background, Escape and the
+         phone's back button/gesture (own history entry, see openImage) -->
+    <Teleport to="body">
+      <div v-if="lightboxUrl" class="lightbox" role="dialog" aria-label="Bildansicht" @click.self="closeImage">
+        <img :src="lightboxUrl" class="lightbox-img" alt="" />
+        <Button
+          icon="pi pi-times"
+          rounded
+          severity="secondary"
+          class="lightbox-close"
+          aria-label="Schliessen"
+          @click="closeImage"
+        />
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <script setup>
-import { ref, watch, nextTick } from 'vue'
+import { ref, watch, nextTick, onUnmounted } from 'vue'
 import Button from 'primevue/button'
 
 const props = defineProps({
@@ -139,9 +150,43 @@ function formatFileSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }
 
-function openImage(url) {
-  lightboxUrl.value = url
+// The lightbox gets its own history entry: otherwise the Android back
+// button/gesture (WebView history) leaves the messenger and returns to the
+// previously used app. The router state is kept so vue-router ignores it.
+const LIGHTBOX_STATE = 'messengerLightbox'
+
+function onPopState() {
+  if (lightboxUrl.value && !history.state?.[LIGHTBOX_STATE]) closeLightbox()
 }
+
+function onKeydown(e) {
+  if (e.key === 'Escape' && lightboxUrl.value) closeImage()
+}
+
+function closeLightbox() {
+  lightboxUrl.value = null
+  window.removeEventListener('popstate', onPopState)
+  window.removeEventListener('keydown', onKeydown)
+}
+
+function openImage(url) {
+  if (lightboxUrl.value) return
+  lightboxUrl.value = url
+  history.pushState({ ...(history.state || {}), [LIGHTBOX_STATE]: true }, '')
+  window.addEventListener('popstate', onPopState)
+  window.addEventListener('keydown', onKeydown)
+}
+
+// X / background / Escape: drop our history entry again (closes via popstate)
+function closeImage() {
+  if (history.state?.[LIGHTBOX_STATE]) history.back()
+  else closeLightbox()
+}
+
+onUnmounted(() => {
+  if (lightboxUrl.value && history.state?.[LIGHTBOX_STATE]) history.back()
+  closeLightbox()
+})
 </script>
 
 <style scoped>
@@ -324,22 +369,26 @@ function openImage(url) {
 /* Lightbox */
 .lightbox {
   position: fixed;
-  top: 0;
-  left: 0;
-  width: 100vw;
-  height: 100vh;
-  background: rgba(0, 0, 0, 0.8);
+  inset: 0;
+  background: rgba(0, 0, 0, 0.9);
   display: flex;
   align-items: center;
   justify-content: center;
   z-index: 9999;
-  cursor: pointer;
 }
 
 .lightbox-img {
-  max-width: 90vw;
-  max-height: 90vh;
+  max-width: 95vw;
+  max-height: 85vh;
   object-fit: contain;
   border-radius: 4px;
+}
+
+.lightbox-close {
+  position: absolute;
+  top: calc(0.75rem + var(--safe-area-top, 0px));
+  right: 0.75rem;
+  width: 2.75rem;
+  height: 2.75rem;
 }
 </style>
