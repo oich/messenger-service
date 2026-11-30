@@ -2,14 +2,13 @@
 
 import asyncio
 import logging
+from types import SimpleNamespace
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy.orm import Session
 
-from app.auth import get_current_user
-from app.database import get_db
+from app.database import SessionLocal
 from app.models import UserMapping
 from app.services.sse_broker import broker, sse_event_stream
 
@@ -24,14 +23,27 @@ _poll_queues: dict[str, asyncio.Queue] = {}
 async def _get_sse_user(
     request: Request,
     token: Optional[str] = Query(None),
-    db: Session = Depends(get_db),
-) -> UserMapping:
+) -> SimpleNamespace:
     """Authenticate SSE connections via query param or Authorization header.
 
     EventSource API cannot set custom headers, so the token is passed
     as a query parameter (?token=...). We also support the standard
     Authorization header as fallback.
+
+    Uses its own short-lived session instead of Depends(get_db): a yield
+    dependency stays open until the response ends, i.e. for the whole SSE
+    connection, which left one "idle in transaction" DB connection per open
+    client for hours. Returns plain values, not the ORM object.
     """
+    with SessionLocal() as db:
+        mapping = await _resolve_user_mapping(request, token, db)
+        return SimpleNamespace(
+            hub_user_id=mapping.hub_user_id,
+            matrix_user_id=mapping.matrix_user_id,
+        )
+
+
+async def _resolve_user_mapping(request: Request, token: Optional[str], db) -> UserMapping:
     from app.hub_sso import is_sso_enabled, validate_hub_token
     from app.auth import _get_or_create_hub_shadow_user
     from app.config import SECRET_KEY, ALGORITHM
@@ -75,7 +87,7 @@ async def _get_sse_user(
 @router.get("/stream")
 async def event_stream(
     client: str = Query("web", max_length=20),
-    current_user: UserMapping = Depends(_get_sse_user),
+    current_user: SimpleNamespace = Depends(_get_sse_user),
 ):
     """SSE stream of real-time events for the authenticated user.
 
@@ -98,7 +110,7 @@ async def event_stream(
 
 @router.get("/poll")
 async def poll_events(
-    current_user: UserMapping = Depends(_get_sse_user),
+    current_user: SimpleNamespace = Depends(_get_sse_user),
 ) -> List[dict]:
     """Poll for pending events (fallback when SSE/EventSource doesn't work).
 
